@@ -1,0 +1,36 @@
+#define AppName "Virtual Folder Utility"
+#define AppVersion "1.2.2"
+#ifndef PayloadDir
+  #error PayloadDir must point to the staged application payload.
+#endif
+#ifndef OutputDir
+  #error OutputDir must point to the release output directory.
+#endif
+
+[Setup]
+AppId={{90F451C2-0610-4E10-AAB1-2A09F31CB449}
+AppName={#AppName}
+AppVersion={#AppVersion}
+AppPublisher=SM21-blip
+DefaultDirName={localappdata}\Programs\Virtual Folder Utility
+DefaultGroupName=Virtual Folder Utility
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+UninstallDisplayIcon={app}\Python\VirtualFolderUtility\VirtualFolderUtility.exe
+OutputDir={#OutputDir}
+OutputBaseFilename=VirtualFolderUtilitySetup
+SetupIconFile={#PayloadDir}\VirtualFolderUtility.ico
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+
+[Files]
+Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autodesktop}\Virtual Folder Utility"; Filename: "{sys}\rundll32.exe"; Parameters: """{app}\VirtualFolderApplet.cpl"",RunUtility"; WorkingDir: "{app}"; IconFilename: "{app}\VirtualFolderApplet.cpl"
+Name: "{autodesktop}\Virtual Folder Utility (Python)"; Filename: "{app}\Python\VirtualFolderUtility\VirtualFolderUtility.exe"; WorkingDir: "{app}\Python\VirtualFolderUtility"
+Name: "{autoprograms}\Virtual Folder Utility\Virtual Folder Utility"; Filename: "{sys}\rundll32.exe"; Parameters: """{app}\VirtualFolderApplet.cpl"",RunUtility"; WorkingDir: "{app}"; IconFilename: "{app}\VirtualFolderApplet.cpl"
+Name: "{autoprograms}\Virtual Folder Utility\Virtual Folder Utility (Python)"; Filename: "{app}\Python\VirtualFolderUtility\VirtualFolderUtility.exe"; WorkingDir: "{app}\Python\VirtualFolderUtility"

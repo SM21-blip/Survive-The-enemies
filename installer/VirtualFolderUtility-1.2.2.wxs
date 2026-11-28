@@ -1,0 +1,65 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Virtual Folder Utility"
+    Manufacturer="SM21-blip"
+    Version="1.2.2"
+    UpgradeCode="90F451C2-0610-4E10-AAB1-2A09F31CB449"
+    Scope="perUser">
+    <SummaryInformation Description="Virtual Folder Utility 1.2.2" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="UtilityCplIcon.cpl" SourceFile="$(var.PayloadDir)\VirtualFolderApplet.cpl" />
+    <Icon Id="UtilityPythonIcon.exe" SourceFile="$(var.PayloadDir)\Python\VirtualFolderUtility\VirtualFolderUtility.exe" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Virtual Folder Utility" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="MainFeature" Title="Virtual Folder Utility" Level="1">
+      <Files Include="$(var.PayloadDir)\**" Directory="INSTALLFOLDER" />
+      <ComponentRef Id="CplDesktopShortcut" />
+      <ComponentRef Id="PythonDesktopShortcut" />
+    </Feature>
+
+    <Component Id="CplDesktopShortcut" Directory="DesktopFolder" Guid="*">
+      <Shortcut
+        Id="VirtualFolderUtilityCplShortcut"
+        Name="Virtual Folder Utility"
+        Description="Launch the Control Panel applet"
+        Target="[SystemFolder]rundll32.exe"
+        Arguments="&quot;[INSTALLFOLDER]VirtualFolderApplet.cpl&quot;,RunUtility"
+        WorkingDirectory="INSTALLFOLDER"
+        Icon="UtilityCplIcon.cpl"
+        IconIndex="0" />
+      <RegistryValue
+        Root="HKCU"
+        Key="Software\SM21-blip\VirtualFolderUtility\Shortcuts"
+        Name="CPL"
+        Type="integer"
+        Value="1"
+        KeyPath="yes" />
+    </Component>
+
+    <Component Id="PythonDesktopShortcut" Directory="DesktopFolder" Guid="*">
+      <Shortcut
+        Id="VirtualFolderUtilityPythonShortcut"
+        Name="Virtual Folder Utility (Python)"
+        Description="Launch the Python inspector"
+        Target="[INSTALLFOLDER]Python\VirtualFolderUtility\VirtualFolderUtility.exe"
+        WorkingDirectory="INSTALLFOLDER"
+        Icon="UtilityPythonIcon.exe"
+        IconIndex="0" />
+      <RegistryValue
+        Root="HKCU"
+        Key="Software\SM21-blip\VirtualFolderUtility\Shortcuts"
+        Name="Python"
+        Type="integer"
+        Value="1"
+        KeyPath="yes" />
+    </Component>
+  </Package>
+</Wix>
