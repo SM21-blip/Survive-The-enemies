@@ -569,6 +569,11 @@ class InspectorApp(tk.Tk):
         self._table_render_generation = 0
         self._table_render_rows = []
         self._table_render_index = 0
+        self._aumid_filter_after = None
+        self._aumid_render_after = None
+        self._aumid_render_generation = 0
+        self._aumid_render_rows = []
+        self._aumid_render_index = 0
         self._build_ui()
         self.after(100, self._drain_events)
         self.after(250, self.refresh)
@@ -652,7 +657,7 @@ class InspectorApp(tk.Tk):
         aumid_filter_row.pack(fill=tk.X, pady=(0, 6))
         ttk.Label(aumid_filter_row, text='Filter AUMIDs:').pack(side=tk.LEFT)
         self.aumid_filter_var = tk.StringVar()
-        self.aumid_filter_var.trace_add('write', (lambda *_: self._populate_aumid_table()))
+        self.aumid_filter_var.trace_add('write', (lambda *_: self._schedule_aumid_population()))
         ttk.Entry(aumid_filter_row, textvariable=self.aumid_filter_var, width=48).pack(side=tk.LEFT, padx=8)
         aumid_columns = ('aumid', 'name', 'visibility', 'package', 'executable', 'entry_point', 'source')
         aumid_table_frame = ttk.Frame(aumid_frame)
@@ -779,19 +784,43 @@ class InspectorApp(tk.Tk):
             self.aumid_sort_reverse = False
         self._populate_aumid_table()
 
+    def _schedule_aumid_population(self) -> 'None':
+        if self._aumid_filter_after is not None:
+            self.after_cancel(self._aumid_filter_after)
+        self._aumid_filter_after = self.after(FILTER_DEBOUNCE_MS, self._populate_aumid_table)
+
     def _populate_aumid_table(self) -> 'None':
+        self._aumid_filter_after = None
+        if self._aumid_render_after is not None:
+            self.after_cancel(self._aumid_render_after)
+            self._aumid_render_after = None
+        self._aumid_render_generation += 1
+        generation = self._aumid_render_generation
         query = self.aumid_filter_var.get().strip().casefold()
         self.aumid_table.delete(*self.aumid_table.get_children())
+        self._aumid_render_rows = []
+        self._aumid_render_index = 0
         ordered = sorted(self.aumid_entries, key=(lambda item: (item.get(self.aumid_sort_column, '').casefold(), item.get('aumid', '').casefold())), reverse=self.aumid_sort_reverse)
         matched = 0
         for item in ordered:
             values = tuple((item.get(column, '') for column in ('aumid', 'name', 'visibility', 'package', 'executable', 'entry_point', 'source')))
-            if query:
-                if any((query in value.casefold() for value in values)):
-                    matched += 1
-                    self.aumid_table.insert('', tk.END, values=values)
-        if self.aumid_entries:
-            self.aumid_summary.configure(text=f'Showing {matched:,} of {len(self.aumid_entries):,} AUMIDs')
+            if query and not any((query in value.casefold() for value in values)):
+                continue
+            matched += 1
+            self._aumid_render_rows.append(values)
+        self.aumid_summary.configure(text=f'Showing {matched:,} of {len(self.aumid_entries):,} hidden current-user AUMIDs')
+        self._render_aumid_batch(generation)
+
+    def _render_aumid_batch(self, generation: 'int') -> 'None':
+        if generation != self._aumid_render_generation:
+            return
+        self._aumid_render_after = None
+        end = min(self._aumid_render_index + TABLE_RENDER_BATCH_SIZE, len(self._aumid_render_rows))
+        for values in self._aumid_render_rows[self._aumid_render_index:end]:
+            self.aumid_table.insert('', tk.END, values=values)
+        self._aumid_render_index = end
+        if end < len(self._aumid_render_rows):
+            self._aumid_render_after = self.after(1, lambda: self._render_aumid_batch(generation))
 
     def refresh_aumids(self) -> 'None':
         self.aumid_summary.configure(text='Reading hidden current-user AppX manifests…')
