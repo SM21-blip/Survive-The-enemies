@@ -263,7 +263,7 @@ try {{
         return subprocess.CompletedProcess(arguments, int(status_path.read_text(encoding='utf-8')), output_path.read_text(encoding='utf-8') if output_path.exists() else '', error_path.read_text(encoding='utf-8') if error_path.exists() else '')
 
 def enumerate_aumids() -> 'tuple[list[dict[str, str]], list[str]]':
-    script = '\n$ErrorActionPreference = \'Stop\'\n$packages = @(Get-AppxPackage | Select-Object Name, PackageFamilyName, InstallLocation)\n$startApps = @()\n$errors = @()\ntry {\n  $startApps = @(Get-StartApps | Select-Object AppID, Name)\n} catch {\n  $errors += "Get-StartApps: $($_.Exception.Message)"\n}\n[pscustomobject]@{\n  packages = $packages\n  start_apps = $startApps\n  errors = $errors\n} | ConvertTo-Json -Compress -Depth 4\n'
+    script = '\n$ErrorActionPreference = \'Stop\'\n$packages = @(Get-AppxPackage | Select-Object Name, PackageFamilyName, InstallLocation)\n$errors = @()\n[pscustomobject]@{\n  packages = $packages\n  errors = $errors\n} | ConvertTo-Json -Compress -Depth 4\n'
     try:
         result = run_powershell(script)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -286,11 +286,6 @@ def enumerate_aumids() -> 'tuple[list[dict[str, str]], list[str]]':
     entries = {}
     raw_errors = document.get('errors')
     errors = [str(error) for error in raw_errors] if isinstance(raw_errors, list) else [str(raw_errors)] if raw_errors else []
-    for app in as_list(document.get('start_apps')):
-        aumid = str(app.get('AppID') or '').strip()
-        if not aumid:
-            continue
-        entries[aumid.casefold()] = {'aumid': aumid, 'name': str(app.get('Name') or aumid), 'visibility': 'Start menu', 'package': '', 'executable': '', 'entry_point': '', 'source': 'Start menu registration'}
     for package in as_list(document.get('packages')):
         package_name = str(package.get('Name') or '')
         package_family = str(package.get('PackageFamilyName') or package_name)
@@ -310,17 +305,18 @@ def enumerate_aumids() -> 'tuple[list[dict[str, str]], list[str]]':
             if not application_id:
                 errors.append(f'{package_name}: application has no Id.')
                 continue
+            hidden = application.get('AppListEntry', '').casefold() == 'none'
+            if not hidden:
+                continue
             aumid = f'{package_family}!{application_id}'
-            existing = entries.get(aumid.casefold(), {})
             visual_elements = next((child for child in application.iter() if child is not application and _local_name(child) == 'VisualElements'), None)
             manifest_name = visual_elements.get('DisplayName', '').strip() if visual_elements is not None else ''
             if not manifest_name or manifest_name.casefold().startswith('ms-resource:'):
-                manifest_name = str(existing.get('name') or application_id)
+                manifest_name = application_id
             executable = application.get('Executable', '').strip()
             if executable and not Path(executable).is_absolute():
                 executable = str(Path(install_location) / executable)
-            hidden = application.get('AppListEntry', '').casefold() == 'none'
-            entries[aumid.casefold()] = {'aumid': aumid, 'name': manifest_name, 'visibility': 'Hidden (AppListEntry=none)' if hidden else 'Listed', 'package': package_family, 'executable': executable, 'entry_point': application.get('EntryPoint', ''), 'source': 'AppX manifest + Start menu' if existing else 'AppX manifest'}
+            entries[aumid.casefold()] = {'aumid': aumid, 'name': manifest_name, 'visibility': 'Hidden (AppListEntry=none)', 'package': package_family, 'executable': executable, 'entry_point': application.get('EntryPoint', ''), 'source': 'Current-user AppX manifest'}
             continue
         continue
     return sorted(entries.values(), key=(lambda item: item['aumid'].casefold())), errors
@@ -583,7 +579,7 @@ class InspectorApp(tk.Tk):
         header = ttk.Frame(self, padding=(12, 12, 12, 6))
         header.pack(fill=tk.X)
         ttk.Label(header, text='Virtual Folder Utility', font=('Segoe UI', 15, 'bold')).pack(anchor=tk.W)
-        ttk.Label(header, text='Inspect CLSIDs, COM servers, AUMIDs (including hidden manifest apps), disk usage and CSV. Unknown is a namespace category; Name source shows where each display name came from.', wraplength=1100).pack(anchor=tk.W, pady=(4, 0))
+        ttk.Label(header, text='Inspect CLSIDs, COM servers, hidden AppListEntry=none AUMIDs for the current user, disk usage and CSV. Unknown is a namespace category; Name source shows where each display name came from.', wraplength=1100).pack(anchor=tk.W, pady=(4, 0))
         actions = ttk.Frame(self, padding=(12, 6))
         actions.pack(fill=tk.X)
         ttk.Button(actions, text='Refresh registry', command=self.refresh).pack(side=tk.LEFT, padx=(0, 6))
@@ -798,7 +794,7 @@ class InspectorApp(tk.Tk):
             self.aumid_summary.configure(text=f'Showing {matched:,} of {len(self.aumid_entries):,} AUMIDs')
 
     def refresh_aumids(self) -> 'None':
-        self.aumid_summary.configure(text='Reading AppX manifests and Start menu registrations…')
+        self.aumid_summary.configure(text='Reading hidden current-user AppX manifests…')
         threading.Thread(target=self._aumid_worker, daemon=True).start()
 
     def _aumid_worker(self) -> 'None':
@@ -1025,9 +1021,9 @@ class InspectorApp(tk.Tk):
         elif event == 'aumid_scan':
             self.aumid_entries, errors = payload
             self._populate_aumid_table()
-            hidden = sum((item['visibility'].startswith('Hidden') for item in self.aumid_entries))
-            self.aumid_details.configure(text=f"Scanned this user's AppX manifests and Start menu registrations; {hidden:,} hidden AppListEntry=none app(s) included; {len(errors)} issue(s). All-users package enumeration requires elevation.")
-            logging.info('AUMID scan completed: entries=%d hidden=%d errors=%d.', len(self.aumid_entries), hidden, len(errors))
+            hidden = len(self.aumid_entries)
+            self.aumid_details.configure(text=f"Scanned this user's AppX manifests; {hidden:,} hidden AppListEntry=none app(s) included; {len(errors)} issue(s). Listed apps and all-users packages are excluded.")
+            logging.info('AUMID scan completed: hidden_entries=%d issues=%d.', len(self.aumid_entries), len(errors))
             for error in errors:
                 logging.warning('AUMID scan issue: %s', error)
         elif event == 'aumid_error':
