@@ -9,6 +9,7 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -17,6 +18,7 @@ import winreg
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
 import tkinter as tk
 from tkinter import (filedialog, messagebox, ttk)
 APP_NAME = 'Virtual Folder Utility'
@@ -134,6 +136,30 @@ def normalize_guid(value: 'str') -> 'str':
         raise ValueError('Enter a GUID such as {12345678-1234-1234-1234-123456789ABC}.')
     return candidate.strip('{}').upper()
 
+def parse_protocol_url(value: 'str') -> 'dict[str, str]':
+    parsed = urlsplit(value)
+    if parsed.scheme.casefold() != 'vfu' or parsed.netloc.casefold() != 'clsid' or parsed.fragment:
+        raise ValueError('Expected a vfu://CLSID/{CLSID}/Action URL.')
+    parts = [unquote(part) for part in parsed.path.strip('/').split('/')]
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        raise ValueError('Expected a CLSID and action in the URL path.')
+    clsid = '{' + normalize_guid(parts[0]) + '}'
+    action = parts[1].casefold()
+    query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
+    if action in {'maptonamespace', 'removefromnamespace'}:
+        namespace = query.pop('namespace', [])
+        if query or len(namespace) > 1 or namespace and namespace[0].casefold() not in {'thispc', 'desktop'}:
+            raise ValueError(f'{parts[1]} accepts only ?namespace=ThisPC or ?namespace=Desktop.')
+        result = {'clsid': clsid, 'action': action}
+        if namespace:
+            result['namespace'] = namespace[0].casefold()
+        return result
+    if query:
+        raise ValueError('This action does not accept query parameters.')
+    if action == 'comserver':
+        return {'clsid': clsid, 'action': action}
+    raise ValueError(f'Unsupported vfu CLSID action: {parts[1]}')
+
 def is_mapped_in_namespace(clsid: 'str', namespace_path: 'str') -> 'bool':
     subkey = namespace_path + '\\{' + normalize_guid(clsid) + '}'
     try:
@@ -160,8 +186,11 @@ def set_namespace_mapping(clsid: 'str', namespace_path: 'str', enabled: 'bool') 
         raise ValueError('Only a CLSID that is already registered on this PC can be mapped.')
     subkey = namespace_path + '\\{' + normalized + '}'
     if enabled:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_READ):
-            logging.info('HKCU namespace map already exists: path=%s CLSID={%s}.', namespace_path, normalized)
+        if not subkey_exists(winreg.HKEY_CLASSES_ROOT, 'CLSID\\{' + normalized + '}\\ShellFolder'):
+            raise ValueError('Only registered Shell folders can be mapped into Explorer namespaces.')
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_READ | winreg.KEY_WRITE):
+            pass
+        logging.info('HKCU namespace map created or confirmed: path=%s CLSID={%s}.', namespace_path, normalized)
         return
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_READ | winreg.KEY_WRITE) as mapping:
@@ -587,7 +616,7 @@ def create_shortcuts(destination: 'Path', manifest_path: 'Path', items: 'list[di
         raise RuntimeError('Shortcut creator returned no valid count.') from None
 
 class InspectorApp(tk.Tk):
-    def __init__(self) -> 'None':
+    def __init__(self, protocol_action: 'dict[str, str] | None'=None) -> 'None':
         super().__init__()
         self.title(f'{APP_NAME} {APP_VERSION}')
         self.geometry('1180x700')
@@ -614,6 +643,7 @@ class InspectorApp(tk.Tk):
         self._aumid_render_index = 0
         self._aumid_scan_in_progress = False
         self._aumid_loaded = False
+        self.pending_protocol_action = protocol_action
         self._build_ui()
         self.after(100, self._drain_events)
         self.after(250, self.refresh)
@@ -958,6 +988,45 @@ class InspectorApp(tk.Tk):
         self.status_var.set(f'{'Mapped to' if enabled else 'Removed from'} {display_name}; refreshing registrations.')
         self.refresh()
 
+    def _dispatch_protocol_action(self) -> 'None':
+        action = self.pending_protocol_action
+        self.pending_protocol_action = None
+        if action is None:
+            return
+        item = next((entry for entry in self.entries if entry['clsid'].casefold() == action['clsid'].casefold()), None)
+        if item is None:
+            messagebox.showerror(APP_NAME, f"CLSID {action['clsid']} is not registered on this PC.")
+            return
+        if action['action'] == 'comserver':
+            details = [
+                f"CLSID: {item['clsid']}",
+                f"Name: {item['name'] or '(not registered)'}",
+                f"In-process server: {item['server'] or '(none)'}",
+                f"Local server: {item['local_server'] or '(none)'}",
+                f"Registry view: {item['hive']}",
+            ]
+            messagebox.showinfo(APP_NAME, '\n'.join(details))
+            return
+        if action['action'] == 'maptonamespace' and item['kind'] != 'Shell folder':
+            messagebox.showerror(APP_NAME, f"CLSID {action['clsid']} is not a registered Shell folder.")
+            return
+        selected_namespace = action.get('namespace')
+        if selected_namespace is None:
+            choice = messagebox.askyesnocancel(
+                APP_NAME,
+                'Choose namespace: Yes for This PC, No for Desktop, Cancel to do nothing.',
+            )
+            if choice is None:
+                return
+            selected_namespace = 'thispc' if choice else 'desktop'
+        namespace, display_name = (
+            (THIS_PC_NAMESPACE, 'This PC')
+            if selected_namespace == 'thispc'
+            else (DESKTOP_NAMESPACE, 'Desktop')
+        )
+        self.selected_entry = item
+        self._map_selected(namespace, display_name, action['action'] == 'maptonamespace')
+
     def export_csv(self) -> 'None':
         if not self.entries:
             messagebox.showwarning(APP_NAME, 'Wait for the CLSID scan to finish before exporting.')
@@ -1115,6 +1184,8 @@ class InspectorApp(tk.Tk):
             logging.info('Registry scan completed: entries=%d errors=%d.', len(self.entries), len(errors))
             for error in errors:
                 logging.warning('Registry scan issue: %s', error)
+            if self.pending_protocol_action is not None:
+                self.after_idle(self._dispatch_protocol_action)
         elif event == 'table_rows':
             generation, rows, matched, total = payload
             if generation == self._table_render_generation:
@@ -1209,5 +1280,16 @@ class InspectorApp(tk.Tk):
 
 if __name__ == '__main__':
     configure_logging()
-    InspectorApp().mainloop()
+    protocol_action = None
+    protocol_error = None
+    if len(sys.argv) == 2 and sys.argv[1].casefold().startswith('vfu:'):
+        try:
+            protocol_action = parse_protocol_url(sys.argv[1])
+        except ValueError as exc:
+            protocol_error = str(exc)
+            logging.warning('Rejected protocol URL %r: %s', sys.argv[1], exc)
+    app = InspectorApp(protocol_action)
+    if protocol_error:
+        app.after(0, lambda: messagebox.showerror(APP_NAME, protocol_error))
+    app.mainloop()
 # WARNING: Decompyle incomplete

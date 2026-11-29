@@ -9,7 +9,7 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <Icon Id="UtilityCplIcon.cpl" SourceFile="$(var.PayloadDir)\VirtualFolderApplet.cpl" />
+    <Icon Id="UtilityCplIcon.ico" SourceFile="$(var.PayloadDir)\IExpress.ico" />
     <Icon Id="UtilityPythonIcon.exe" SourceFile="$(var.PayloadDir)\Python\VirtualFolderUtility\VirtualFolderUtility.exe" />
 
     <StandardDirectory Id="LocalAppDataFolder">
@@ -23,6 +23,7 @@
       <Files Include="$(var.PayloadDir)\**" Directory="INSTALLFOLDER" />
       <ComponentRef Id="CplDesktopShortcut" />
       <ComponentRef Id="PythonDesktopShortcut" />
+      <ComponentRef Id="VfuProtocolHandler" />
     </Feature>
 
     <Component Id="CplDesktopShortcut" Directory="DesktopFolder" Guid="*">
@@ -33,7 +34,7 @@
         Target="[SystemFolder]rundll32.exe"
         Arguments="&quot;[INSTALLFOLDER]VirtualFolderApplet.cpl&quot;,RunUtility"
         WorkingDirectory="INSTALLFOLDER"
-        Icon="UtilityCplIcon.cpl"
+        Icon="UtilityCplIcon.ico"
         IconIndex="0" />
       <RegistryValue
         Root="HKCU"
@@ -60,6 +61,31 @@
         Type="integer"
         Value="1"
         KeyPath="yes" />
+    </Component>
+
+    <Component Id="VfuProtocolHandler" Directory="INSTALLFOLDER" Guid="*">
+      <RegistryValue
+        Root="HKCU"
+        Key="Software\Classes\vfu"
+        Name="URL Protocol"
+        Type="string"
+        Value=""
+        KeyPath="yes" />
+      <RegistryValue
+        Root="HKCU"
+        Key="Software\Classes\vfu"
+        Type="string"
+        Value="URL:Virtual Folder Utility Protocol" />
+      <RegistryValue
+        Root="HKCU"
+        Key="Software\Classes\vfu\DefaultIcon"
+        Type="string"
+        Value="&quot;[INSTALLFOLDER]Python\VirtualFolderUtility\VirtualFolderUtility.exe&quot;,0" />
+      <RegistryValue
+        Root="HKCU"
+        Key="Software\Classes\vfu\shell\open\command"
+        Type="string"
+        Value="&quot;[INSTALLFOLDER]Python\VirtualFolderUtility\VirtualFolderUtility.exe&quot; &quot;%1&quot;" />
     </Component>
   </Package>
 </Wix>

@@ -42,4 +42,17 @@ The Python inspector is packaged with PyInstaller `--onedir`; its source and `_i
 
 The main **Virtual Folder Utility** shortcut runs `rundll32.exe "<install path>\VirtualFolderApplet.cpl",RunUtility`; the separate `(Python)` shortcut launches the inspector. AUMIDs are scanned only when the AUMIDs tab is opened and include hidden entries for the current user only. Recent results are cached for 15 minutes while a fresh scan runs through `conhost.exe`.
 
+The installers register the per-user `vfu://` URL protocol. For example:
+
+```text
+vfu://CLSID/{12345678-1234-1234-1234-123456789ABC}/MapToNamespace
+vfu://CLSID/{12345678-1234-1234-1234-123456789ABC}/MapToNamespace?namespace=ThisPC
+vfu://CLSID/{12345678-1234-1234-1234-123456789ABC}/MapToNamespace?namespace=Desktop
+vfu://CLSID/{12345678-1234-1234-1234-123456789ABC}/RemoveFromNamespace
+vfu://CLSID/{12345678-1234-1234-1234-123456789ABC}/RemoveFromNamespace?namespace=ThisPC
+vfu://CLSID/{12345678-1234-1234-1234-123456789ABC}/ComServer
+```
+
+When the namespace is omitted, the utility prompts for This PC or Desktop. Namespace changes are limited to the current user's maps and always require confirmation. `ComServer` displays registered server paths only; it does not launch them. Only already-registered CLSIDs are accepted.
+
 The Python source is reconstructed from the 1.2.1 PyInstaller bytecode; it is not the original pre-build source.

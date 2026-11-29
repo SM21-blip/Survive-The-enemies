@@ -22,6 +22,7 @@ $utilityDirectory = Join-Path $repoRoot 'VirtualFolderUtility'
 $legacyDirectory = Join-Path $utilityDirectory 'LegacyRelease\1.2.0'
 $pythonSource = Join-Path $utilityDirectory 'Python\VirtualFolderInspector.py'
 $iconPath = Join-Path $PSScriptRoot 'VirtualFolderUtility.ico'
+$iexpressPath = Join-Path $env:WINDIR 'System32\iexpress.exe'
 $wixSource = Join-Path $PSScriptRoot 'VirtualFolderUtility-1.2.2.wxs'
 $innoSource = Join-Path $PSScriptRoot 'VirtualFolderUtility.iss'
 $stageRoot = Join-Path $PSScriptRoot 'obj\release-1.2.2'
@@ -55,6 +56,28 @@ if (Test-Path -LiteralPath $stageRoot) {
     Remove-Item -LiteralPath $stageRoot -Recurse -Force
 }
 New-Item -ItemType Directory -Path $payloadDirectory, $pythonDirectory, $outputDirectory -Force | Out-Null
+
+if (-not (Test-Path -LiteralPath $iexpressPath -PathType Leaf)) {
+    throw "IExpress executable not found: $iexpressPath"
+}
+Add-Type -AssemblyName System.Drawing
+$iexpressIconPath = Join-Path $payloadDirectory 'IExpress.ico'
+$iexpressIcon = [System.Drawing.Icon]::ExtractAssociatedIcon($iexpressPath)
+if ($null -eq $iexpressIcon) {
+    throw "Could not extract the IExpress icon from $iexpressPath"
+}
+try {
+    $iconStream = [System.IO.File]::Open($iexpressIconPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    try {
+        $iexpressIcon.Save($iconStream)
+    }
+    finally {
+        $iconStream.Dispose()
+    }
+}
+finally {
+    $iexpressIcon.Dispose()
+}
 
 Copy-Item -LiteralPath (Join-Path $legacyDirectory 'README.md') -Destination $payloadDirectory
 Copy-Item -LiteralPath (Join-Path $legacyDirectory 'Run Virtual Folder Utility.bat') -Destination $payloadDirectory
