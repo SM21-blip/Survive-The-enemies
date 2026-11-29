@@ -29,7 +29,7 @@
       <Shortcut
         Id="VirtualFolderUtilityCplShortcut"
         Name="Virtual Folder Utility"
-        Description="Launch the Control Panel applet"
+        Description="Launch the 1.2.0 Control Panel applet via rundll32.exe"
         Target="[SystemFolder]rundll32.exe"
         Arguments="&quot;[INSTALLFOLDER]VirtualFolderApplet.cpl&quot;,RunUtility"
         WorkingDirectory="INSTALLFOLDER"

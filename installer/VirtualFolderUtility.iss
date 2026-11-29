@@ -30,7 +30,7 @@ WizardStyle=modern
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autodesktop}\Virtual Folder Utility"; Filename: "{sys}\rundll32.exe"; Parameters: """{app}\VirtualFolderApplet.cpl"",RunUtility"; WorkingDir: "{app}"; IconFilename: "{app}\VirtualFolderApplet.cpl"
+Name: "{autodesktop}\Virtual Folder Utility"; Filename: "{sys}\rundll32.exe"; Parameters: """{app}\VirtualFolderApplet.cpl"",RunUtility"; WorkingDir: "{app}"; Comment: "Launch the 1.2.0 Control Panel applet via rundll32.exe"; IconFilename: "{app}\VirtualFolderApplet.cpl"
 Name: "{autodesktop}\Virtual Folder Utility (Python)"; Filename: "{app}\Python\VirtualFolderUtility\VirtualFolderUtility.exe"; WorkingDir: "{app}\Python\VirtualFolderUtility"
-Name: "{autoprograms}\Virtual Folder Utility\Virtual Folder Utility"; Filename: "{sys}\rundll32.exe"; Parameters: """{app}\VirtualFolderApplet.cpl"",RunUtility"; WorkingDir: "{app}"; IconFilename: "{app}\VirtualFolderApplet.cpl"
+Name: "{autoprograms}\Virtual Folder Utility\Virtual Folder Utility"; Filename: "{sys}\rundll32.exe"; Parameters: """{app}\VirtualFolderApplet.cpl"",RunUtility"; WorkingDir: "{app}"; Comment: "Launch the 1.2.0 Control Panel applet via rundll32.exe"; IconFilename: "{app}\VirtualFolderApplet.cpl"
 Name: "{autoprograms}\Virtual Folder Utility\Virtual Folder Utility (Python)"; Filename: "{app}\Python\VirtualFolderUtility\VirtualFolderUtility.exe"; WorkingDir: "{app}\Python\VirtualFolderUtility"

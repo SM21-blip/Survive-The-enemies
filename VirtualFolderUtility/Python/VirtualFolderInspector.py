@@ -24,6 +24,8 @@ APP_VERSION = '1.2.2'
 DATA_DIR = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'VirtualFolderUtility'
 LOG_DIR = DATA_DIR / 'Logs'
 GENERATED_DIR = DATA_DIR / 'Generated'
+AUMID_CACHE_PATH = DATA_DIR / 'Cache' / 'aumids.json'
+AUMID_CACHE_MAX_AGE_SECONDS = 900
 LOG_PATH = LOG_DIR / 'inspector.log'
 THIS_PC_NAMESPACE = 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer\\NameSpace'
 DESKTOP_NAMESPACE = 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace'
@@ -298,6 +300,7 @@ def enumerate_aumids() -> 'tuple[list[dict[str, str]], list[str]]':
             root = ET.parse(manifest_path).getroot()
         except (ET.ParseError, OSError) as exc:
             errors.append(f'{package_name}: could not read manifest: {exc}')
+            continue
         for application in root.iter():
             if _local_name(application) != 'Application':
                 continue
@@ -319,7 +322,42 @@ def enumerate_aumids() -> 'tuple[list[dict[str, str]], list[str]]':
             entries[aumid.casefold()] = {'aumid': aumid, 'name': manifest_name, 'visibility': 'Hidden (AppListEntry=none)', 'package': package_family, 'executable': executable, 'entry_point': application.get('EntryPoint', ''), 'source': 'Current-user AppX manifest'}
             continue
         continue
-    return sorted(entries.values(), key=(lambda item: item['aumid'].casefold())), errors
+    result_entries = sorted(entries.values(), key=(lambda item: item['aumid'].casefold()))
+    if not errors:
+        save_aumid_cache(result_entries)
+    return result_entries, errors
+
+def load_aumid_cache() -> 'list[dict[str, str]] | None':
+    try:
+        if time.time() - AUMID_CACHE_PATH.stat().st_mtime > AUMID_CACHE_MAX_AGE_SECONDS:
+            return None
+        document = json.loads(AUMID_CACHE_PATH.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    except (OSError, json.JSONDecodeError):
+        logging.warning('Could not read the AUMID cache; performing a fresh scan.', exc_info=True)
+        return None
+    if not isinstance(document, list) or any(not isinstance(item, dict) or any(not isinstance(item.get(field), str) for field in ('aumid', 'name', 'visibility', 'package', 'executable', 'entry_point', 'source')) for item in document):
+        logging.warning('AUMID cache has an invalid format; performing a fresh scan.')
+        return None
+    return document
+
+def save_aumid_cache(entries: 'list[dict[str, str]]') -> 'None':
+    cache_directory = AUMID_CACHE_PATH.parent
+    temporary_path = None
+    try:
+        cache_directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=cache_directory, delete=False) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            json.dump(entries, temporary_file, ensure_ascii=False)
+        os.replace(temporary_path, AUMID_CACHE_PATH)
+    except OSError:
+        logging.warning('Could not save the AUMID cache.', exc_info=True)
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                logging.warning('Could not remove temporary AUMID cache file %s.', temporary_path, exc_info=True)
 
 def notify_shell_namespace_changed() -> 'None':
     ctypes.windll.shell32.SHChangeNotify(134217728, 0, None, None)
@@ -574,11 +612,12 @@ class InspectorApp(tk.Tk):
         self._aumid_render_generation = 0
         self._aumid_render_rows = []
         self._aumid_render_index = 0
+        self._aumid_scan_in_progress = False
+        self._aumid_loaded = False
         self._build_ui()
         self.after(100, self._drain_events)
         self.after(250, self.refresh)
         self.after(400, self.refresh_disk_usage)
-        self.after(500, self.refresh_aumids)
 
     def _build_ui(self) -> 'None':
         header = ttk.Frame(self, padding=(12, 12, 12, 6))
@@ -619,10 +658,10 @@ class InspectorApp(tk.Tk):
         ttk.Entry(search_row, textvariable=self.filter_var, width=55).pack(side=tk.LEFT, padx=8)
         self.result_count = ttk.Label(search_row, text='Registry has not been scanned.')
         self.result_count.pack(side=tk.LEFT, padx=8)
-        notebook = ttk.Notebook(self)
-        notebook.pack(fill=tk.BOTH, expand=True, padx=12, pady=4)
-        table_frame = ttk.Frame(notebook, padding=(4, 4))
-        notebook.add(table_frame, text='CLSID registrations')
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(fill=tk.BOTH, expand=True, padx=12, pady=4)
+        table_frame = ttk.Frame(self.notebook, padding=(4, 4))
+        self.notebook.add(table_frame, text='CLSID registrations')
         columns = ('category', 'name', 'name_source', 'progid', 'clsid', 'kind', 'threading', 'server', 'local_server', 'hive', 'this_pc', 'desktop')
         self.table = ttk.Treeview(table_frame, columns=columns, show='headings', selectmode='browse')
         headings = {'category': ('Category', 185), 'name': ('Display name', 200), 'name_source': ('Name source', 175), 'progid': ('ProgID', 175), 'clsid': ('CLSID', 275), 'kind': ('Registration', 145), 'threading': ('Threading model', 110), 'server': ('InprocServer32 (COM server)', 300), 'local_server': ('LocalServer32 (COM server)', 300), 'hive': ('Registry view', 70), 'this_pc': ('This PC', 65), 'desktop': ('Desktop', 65)}
@@ -645,13 +684,14 @@ class InspectorApp(tk.Tk):
         self.namespace_menu.add_separator()
         self.namespace_menu.add_command(label='Map to Desktop namespace…', command=(lambda: self._map_selected(DESKTOP_NAMESPACE, 'Desktop')))
         self.namespace_menu.add_command(label='Remove from Desktop namespace…', command=(lambda: self._map_selected(DESKTOP_NAMESPACE, 'Desktop', False)))
-        aumid_frame = ttk.Frame(notebook, padding=(8, 8))
-        notebook.add(aumid_frame, text='AUMIDs')
+        aumid_frame = ttk.Frame(self.notebook, padding=(8, 8))
+        self.aumid_frame = aumid_frame
+        self.notebook.add(aumid_frame, text='AUMIDs')
         aumid_toolbar = ttk.Frame(aumid_frame)
         aumid_toolbar.pack(fill=tk.X, pady=(0, 6))
         ttk.Button(aumid_toolbar, text='Refresh AUMIDs', command=self.refresh_aumids).pack(side=tk.LEFT)
         ttk.Button(aumid_toolbar, text='Export AUMIDs CSV', command=self.export_aumids_csv).pack(side=tk.LEFT, padx=6)
-        self.aumid_summary = ttk.Label(aumid_toolbar, text='Reading registered apps and AUMIDs…')
+        self.aumid_summary = ttk.Label(aumid_toolbar, text='Open this tab to scan hidden current-user AUMIDs.')
         self.aumid_summary.pack(side=tk.LEFT, padx=10)
         aumid_filter_row = ttk.Frame(aumid_frame)
         aumid_filter_row.pack(fill=tk.X, pady=(0, 6))
@@ -675,10 +715,10 @@ class InspectorApp(tk.Tk):
         aumid_x_scroll.grid(row=1, column=0, sticky='ew')
         aumid_table_frame.rowconfigure(0, weight=1)
         aumid_table_frame.columnconfigure(0, weight=1)
-        self.aumid_details = ttk.Label(aumid_frame, text="Scans this user's AppX manifests and Start menu registrations. Manifest entries marked AppListEntry=none are included as hidden.", anchor=tk.W, wraplength=1100)
+        self.aumid_details = ttk.Label(aumid_frame, text="Scans only this user's AppX manifests for hidden AppListEntry=none entries. The scan starts when this tab is opened.", anchor=tk.W, wraplength=1100)
         self.aumid_details.pack(fill=tk.X, pady=(8, 0))
-        disk_frame = ttk.Frame(notebook, padding=(12, 10))
-        notebook.add(disk_frame, text='Disk usage')
+        disk_frame = ttk.Frame(self.notebook, padding=(12, 10))
+        self.notebook.add(disk_frame, text='Disk usage')
         disk_toolbar = ttk.Frame(disk_frame)
         disk_toolbar.pack(fill=tk.X, pady=(0, 8))
         ttk.Button(disk_toolbar, text='Refresh disks', command=self.refresh_disk_usage).pack(side=tk.LEFT)
@@ -692,6 +732,7 @@ class InspectorApp(tk.Tk):
         self.disk_table.pack(fill=tk.X, expand=False)
         self.disk_details = ttk.Label(disk_frame, text='Drive usage is read-only and reports filesystem totals/free space.', anchor=tk.W)
         self.disk_details.pack(fill=tk.X, pady=(10, 0))
+        self.notebook.bind('<<NotebookTabChanged>>', self._on_notebook_tab_changed)
         self.status_var = tk.StringVar(value='Starting read-only registry scan…')
         ttk.Label(self, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W, padding=(8, 4)).pack(fill=tk.X, side=tk.BOTTOM)
 
@@ -731,6 +772,10 @@ class InspectorApp(tk.Tk):
     def _schedule_table_population(self) -> 'None':
         if self._table_filter_after is not None:
             self.after_cancel(self._table_filter_after)
+        if self._table_render_after is not None:
+            self.after_cancel(self._table_render_after)
+            self._table_render_after = None
+        self._table_render_generation += 1
         self._table_filter_after = self.after(FILTER_DEBOUNCE_MS, self._populate_table)
 
     def _populate_table(self) -> 'None':
@@ -741,28 +786,30 @@ class InspectorApp(tk.Tk):
         self._table_render_generation += 1
         generation = self._table_render_generation
         query = self.filter_var.get().strip().casefold()
-        self.table.delete(*self.table.get_children())
-        self.row_by_iid.clear()
-        ordered = self.entries
-        if self.sort_column:
-            ordered = sorted(self.entries, key=(lambda item: (item.get(self.sort_column, '').casefold() if isinstance(item.get(self.sort_column), str) else str(item.get(self.sort_column, '')), item.get('name', '').casefold())), reverse=self.sort_reverse)
-        matched = 0
-        self._table_render_rows = []
-        self._table_render_index = 0
-        for item in ordered:
-            values = item['category'], item['name'] or 'No registered display name', item.get('name_source', ''), item.get('progid', ''), item['clsid'], item['kind'], item['threading_model'] or '(not specified)', item['server'] or '(none)', item.get('local_server', '') or '(none)', item['hive'], item.get('this_pc', ''), item.get('desktop', '')
-            if query:
-                if not any((query in str(value).casefold() for value in values)):
+        entries = tuple(self.entries)
+        sort_column = self.sort_column
+        sort_reverse = self.sort_reverse
+        self.result_count.configure(text='Filtering CLSID registrations…')
+        threading.Thread(target=self._prepare_table_rows, args=(generation, entries, query, sort_column, sort_reverse), daemon=True).start()
+
+    def _prepare_table_rows(self, generation: 'int', entries: 'tuple[dict[str, str], ...]', query: 'str', sort_column: 'str', sort_reverse: 'bool') -> 'None':
+        try:
+            ordered = entries
+            if sort_column:
+                ordered = sorted(entries, key=(lambda item: (item.get(sort_column, '').casefold() if isinstance(item.get(sort_column), str) else str(item.get(sort_column, '')), item.get('name', '').casefold())), reverse=sort_reverse)
+            matched = 0
+            rows = []
+            for item in ordered:
+                values = item['category'], item['name'] or 'No registered display name', item.get('name_source', ''), item.get('progid', ''), item['clsid'], item['kind'], item['threading_model'] or '(not specified)', item['server'] or '(none)', item.get('local_server', '') or '(none)', item['hive'], item.get('this_pc', ''), item.get('desktop', '')
+                if query and not any((query in str(value).casefold() for value in values)):
                     continue
-            matched += 1
-            if not matched <= MAX_TABLE_ROWS:
-                continue
-            self._table_render_rows.append((item, values))
-            continue
-        if self.entries:
-            shown = min(matched, MAX_TABLE_ROWS)
-            self.result_count.configure(text=f'Showing {shown:,} of {matched:,} matches ({len(self.entries):,} total)')
-        self._render_table_batch(generation)
+                matched += 1
+                if matched <= MAX_TABLE_ROWS:
+                    rows.append((item, values))
+            self.events.put(('table_rows', (generation, rows, matched, len(entries))))
+        except Exception as exc:
+            logging.exception('CLSID table preparation failed.')
+            self.events.put(('table_error', (generation, str(exc))))
 
     def _render_table_batch(self, generation: 'int') -> 'None':
         if generation != self._table_render_generation:
@@ -774,7 +821,7 @@ class InspectorApp(tk.Tk):
             self.row_by_iid[iid] = item
         self._table_render_index = end
         if end < len(self._table_render_rows):
-            self._table_render_after = self.after(1, lambda: self._render_table_batch(generation))
+            self._table_render_after = self.after(10, lambda: self._render_table_batch(generation))
 
     def _sort_aumid_table(self, column: 'str') -> 'None':
         if self.aumid_sort_column == column:
@@ -787,6 +834,10 @@ class InspectorApp(tk.Tk):
     def _schedule_aumid_population(self) -> 'None':
         if self._aumid_filter_after is not None:
             self.after_cancel(self._aumid_filter_after)
+        if self._aumid_render_after is not None:
+            self.after_cancel(self._aumid_render_after)
+            self._aumid_render_after = None
+        self._aumid_render_generation += 1
         self._aumid_filter_after = self.after(FILTER_DEBOUNCE_MS, self._populate_aumid_table)
 
     def _populate_aumid_table(self) -> 'None':
@@ -797,19 +848,27 @@ class InspectorApp(tk.Tk):
         self._aumid_render_generation += 1
         generation = self._aumid_render_generation
         query = self.aumid_filter_var.get().strip().casefold()
-        self.aumid_table.delete(*self.aumid_table.get_children())
-        self._aumid_render_rows = []
-        self._aumid_render_index = 0
-        ordered = sorted(self.aumid_entries, key=(lambda item: (item.get(self.aumid_sort_column, '').casefold(), item.get('aumid', '').casefold())), reverse=self.aumid_sort_reverse)
-        matched = 0
-        for item in ordered:
-            values = tuple((item.get(column, '') for column in ('aumid', 'name', 'visibility', 'package', 'executable', 'entry_point', 'source')))
-            if query and not any((query in value.casefold() for value in values)):
-                continue
-            matched += 1
-            self._aumid_render_rows.append(values)
-        self.aumid_summary.configure(text=f'Showing {matched:,} of {len(self.aumid_entries):,} hidden current-user AUMIDs')
-        self._render_aumid_batch(generation)
+        entries = tuple(self.aumid_entries)
+        sort_column = self.aumid_sort_column
+        sort_reverse = self.aumid_sort_reverse
+        self.aumid_summary.configure(text='Filtering hidden current-user AUMIDs…')
+        threading.Thread(target=self._prepare_aumid_rows, args=(generation, entries, query, sort_column, sort_reverse), daemon=True).start()
+
+    def _prepare_aumid_rows(self, generation: 'int', entries: 'tuple[dict[str, str], ...]', query: 'str', sort_column: 'str', sort_reverse: 'bool') -> 'None':
+        try:
+            ordered = sorted(entries, key=(lambda item: (item.get(sort_column, '').casefold(), item.get('aumid', '').casefold())), reverse=sort_reverse)
+            rows = []
+            matched = 0
+            for item in ordered:
+                values = tuple((item.get(column, '') for column in ('aumid', 'name', 'visibility', 'package', 'executable', 'entry_point', 'source')))
+                if query and not any((query in value.casefold() for value in values)):
+                    continue
+                matched += 1
+                rows.append(values)
+            self.events.put(('aumid_table_rows', (generation, rows, matched, len(entries))))
+        except Exception as exc:
+            logging.exception('AUMID table preparation failed.')
+            self.events.put(('aumid_table_error', (generation, str(exc))))
 
     def _render_aumid_batch(self, generation: 'int') -> 'None':
         if generation != self._aumid_render_generation:
@@ -820,20 +879,29 @@ class InspectorApp(tk.Tk):
             self.aumid_table.insert('', tk.END, values=values)
         self._aumid_render_index = end
         if end < len(self._aumid_render_rows):
-            self._aumid_render_after = self.after(1, lambda: self._render_aumid_batch(generation))
+            self._aumid_render_after = self.after(10, lambda: self._render_aumid_batch(generation))
+
+    def _on_notebook_tab_changed(self, _event: 'tk.Event') -> 'None':
+        if self.notebook.select() == str(self.aumid_frame) and not self._aumid_loaded and not self._aumid_scan_in_progress:
+            self.refresh_aumids()
 
     def refresh_aumids(self) -> 'None':
-        self.aumid_summary.configure(text='Reading hidden current-user AppX manifests…')
+        if self._aumid_scan_in_progress:
+            return
+        self._aumid_scan_in_progress = True
+        self.aumid_summary.configure(text='Scanning hidden current-user AUMIDs through conhost.exe…')
         threading.Thread(target=self._aumid_worker, daemon=True).start()
 
     def _aumid_worker(self) -> 'None':
         try:
+            cached_entries = load_aumid_cache()
+            if cached_entries is not None:
+                self.events.put(('aumid_cached', cached_entries))
             entries, errors = enumerate_aumids()
             self.events.put(('aumid_scan', (entries, errors)))
         except Exception as exc:
             logging.exception('AUMID scan failed.')
             self.events.put(('aumid_error', str(exc)))
-            return
 
     def export_aumids_csv(self) -> 'None':
         if not self.aumid_entries:
@@ -1047,18 +1115,59 @@ class InspectorApp(tk.Tk):
             logging.info('Registry scan completed: entries=%d errors=%d.', len(self.entries), len(errors))
             for error in errors:
                 logging.warning('Registry scan issue: %s', error)
+        elif event == 'table_rows':
+            generation, rows, matched, total = payload
+            if generation == self._table_render_generation:
+                self.table.delete(*self.table.get_children())
+                self.row_by_iid.clear()
+                self._table_render_rows = rows
+                self._table_render_index = 0
+                self.result_count.configure(text=f'Showing {min(matched, MAX_TABLE_ROWS):,} of {matched:,} matches ({total:,} total)')
+                self._render_table_batch(generation)
+        elif event == 'table_error':
+            generation, error = payload
+            if generation == self._table_render_generation:
+                self.result_count.configure(text=f'CLSID table update failed: {error}')
+                self.status_var.set('Could not update the CLSID table; see inspector.log.')
+        elif event == 'aumid_table_rows':
+            generation, rows, matched, total = payload
+            if generation == self._aumid_render_generation:
+                self.aumid_table.delete(*self.aumid_table.get_children())
+                self._aumid_render_rows = rows
+                self._aumid_render_index = 0
+                self.aumid_summary.configure(text=f'Showing {matched:,} of {total:,} hidden current-user AUMIDs')
+                self._render_aumid_batch(generation)
+        elif event == 'aumid_table_error':
+            generation, error = payload
+            if generation == self._aumid_render_generation:
+                self.aumid_summary.configure(text=f'AUMID table update failed: {error}')
+        elif event == 'aumid_cached':
+            if payload != self.aumid_entries:
+                self.aumid_entries = payload
+                self._populate_aumid_table()
+            self._aumid_loaded = True
+            self.aumid_details.configure(text='Showing this user’s cached hidden AppListEntry=none apps while a fresh scan runs through conhost.exe.')
         elif event == 'aumid_scan':
-            self.aumid_entries, errors = payload
-            self._populate_aumid_table()
+            self._aumid_scan_in_progress = False
+            self._aumid_loaded = True
+            entries, errors = payload
+            if entries != self.aumid_entries or self.aumid_summary.cget('text').startswith('Scanning'):
+                self.aumid_entries = entries
+                self._populate_aumid_table()
             hidden = len(self.aumid_entries)
             self.aumid_details.configure(text=f"Scanned this user's AppX manifests; {hidden:,} hidden AppListEntry=none app(s) included; {len(errors)} issue(s). Listed apps and all-users packages are excluded.")
             logging.info('AUMID scan completed: hidden_entries=%d issues=%d.', len(self.aumid_entries), len(errors))
             for error in errors:
                 logging.warning('AUMID scan issue: %s', error)
         elif event == 'aumid_error':
+            self._aumid_scan_in_progress = False
             self.aumid_summary.configure(text='AUMID scan failed.')
-            self.aumid_details.configure(text=str(payload))
-            self.status_var.set('AUMID scan failed; see inspector.log.')
+            if self._aumid_loaded:
+                self.aumid_details.configure(text=f'Fresh AUMID scan failed; cached results remain visible. {payload}')
+                self.aumid_summary.configure(text=f'Using cached hidden current-user AUMIDs; refresh failed.')
+            else:
+                self.aumid_details.configure(text=str(payload))
+                self.status_var.set('AUMID scan failed; see inspector.log.')
             logging.error('AUMID scan failed: %s', payload)
         elif event == 'disk':
             rows, errors = payload

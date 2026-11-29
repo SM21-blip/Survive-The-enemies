@@ -40,4 +40,6 @@ Build the per-user MSI and Setup EXE with WiX Toolset 7, Inno Setup, Python, and
 
 The Python inspector is packaged with PyInstaller `--onedir`; its source and `_internal` runtime files are installed under `%LOCALAPPDATA%\Programs\Virtual Folder Utility\Python\VirtualFolderUtility`. Both installers create separate desktop shortcuts for the original Control Panel applet and the Python inspector. The payload retains the 1.2.0 README, launcher, and C# source files.
 
+The main **Virtual Folder Utility** shortcut runs `rundll32.exe "<install path>\VirtualFolderApplet.cpl",RunUtility`; the separate `(Python)` shortcut launches the inspector. AUMIDs are scanned only when the AUMIDs tab is opened and include hidden entries for the current user only. Recent results are cached for 15 minutes while a fresh scan runs through `conhost.exe`.
+
 The Python source is reconstructed from the 1.2.1 PyInstaller bytecode; it is not the original pre-build source.
