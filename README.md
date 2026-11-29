@@ -55,4 +55,6 @@ vfu://CLSID/{12345678-1234-1234-1234-123456789ABC}/ComServer
 
 When the namespace is omitted, the utility prompts for This PC or Desktop. Namespace changes are limited to the current user's maps and always require confirmation. `ComServer` displays registered server paths only; it does not launch them. Only already-registered CLSIDs are accepted.
 
+The Python inspector sets its process AUMID to `SM21-blip.VirtualFolderUtility!AppV-1.2.2` on launch.
+
 The Python source is reconstructed from the 1.2.1 PyInstaller bytecode; it is not the original pre-build source.

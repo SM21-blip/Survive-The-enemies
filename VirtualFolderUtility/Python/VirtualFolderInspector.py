@@ -23,6 +23,7 @@ import tkinter as tk
 from tkinter import (filedialog, messagebox, ttk)
 APP_NAME = 'Virtual Folder Utility'
 APP_VERSION = '1.2.2'
+APP_USER_MODEL_ID = 'SM21-blip.VirtualFolderUtility!AppV-1.2.2'
 DATA_DIR = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'VirtualFolderUtility'
 LOG_DIR = DATA_DIR / 'Logs'
 GENERATED_DIR = DATA_DIR / 'Generated'
@@ -41,6 +42,17 @@ def configure_logging() -> 'None':
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(filename=LOG_PATH, encoding='utf-8', level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     logging.info('%s %s started; CLSID inspection is read-only.', APP_NAME, APP_VERSION)
+
+def set_process_app_user_model_id() -> 'None':
+    shell32 = ctypes.WinDLL('shell32', use_last_error=True)
+    set_app_id = shell32.SetCurrentProcessExplicitAppUserModelID
+    set_app_id.argtypes = [ctypes.c_wchar_p]
+    set_app_id.restype = ctypes.c_long
+    result = set_app_id(APP_USER_MODEL_ID)
+    if result:
+        logging.error('Could not set the process AUMID %s (HRESULT=0x%08X).', APP_USER_MODEL_ID, ctypes.c_uint32(result).value)
+        return
+    logging.info('Set process AUMID: %s.', APP_USER_MODEL_ID)
 
 def registry_roots() -> 'tuple[tuple[str, int, str], ...]':
     return ('HKCR', winreg.HKEY_CLASSES_ROOT, 'CLSID'), ('HKCU', winreg.HKEY_CURRENT_USER, 'Software\\Classes\\CLSID'), ('HKLM', winreg.HKEY_LOCAL_MACHINE, 'Software\\Classes\\CLSID'), ('HKLM32', winreg.HKEY_LOCAL_MACHINE, 'Software\\WOW6432Node\\Classes\\CLSID')
@@ -1280,6 +1292,7 @@ class InspectorApp(tk.Tk):
 
 if __name__ == '__main__':
     configure_logging()
+    set_process_app_user_model_id()
     protocol_action = None
     protocol_error = None
     if len(sys.argv) == 2 and sys.argv[1].casefold().startswith('vfu:'):
